@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#000000">
+<title>iPad 巴士到站顯示屏</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin:0; padding:0; background:#000; color:#fff;
+    font-family:-apple-system,"PingFang HK","Helvetica Neue",Arial,sans-serif; }
+  body { min-height:100vh; overflow-x:hidden; }
+  #app { padding:18px 22px 90px; transition:transform 2s ease, opacity 2s ease; }
+  body.night #app { opacity:.5; }
+  header { display:flex; justify-content:space-between; align-items:baseline;
+    border-bottom:2px solid #333; padding-bottom:10px; margin-bottom:14px; }
+  #clock { font-size:64px; font-weight:700; letter-spacing:2px; line-height:1; }
+  #date { font-size:24px; color:#aaa; text-align:right; }
+  #updated { font-size:16px; color:#777; text-align:right; margin-top:4px; }
+  .card { background:#111; border:1px solid #2a2a2a; border-radius:18px;
+    padding:18px 22px; margin-bottom:16px; }
+  .card-top { display:flex; align-items:baseline; gap:18px; flex-wrap:wrap; }
+  .route { font-size:72px; font-weight:800; line-height:1; color:#ffd60a; min-width:150px; }
+  .route.ctb { color:#4cc9f0; }
+  .dest { font-size:34px; font-weight:600; }
+  .stop { font-size:24px; color:#aaa; margin-top:6px; }
+  .etas { display:flex; gap:28px; margin-top:14px; flex-wrap:wrap; align-items:baseline; }
+  .eta { font-size:56px; font-weight:700; }
+  .eta small { font-size:24px; color:#aaa; font-weight:400; }
+  .eta.soon { color:#30d158; }
+  .eta.none { font-size:30px; color:#888; font-weight:400; }
+  .rmk { font-size:18px; color:#ff9f0a; }
+  #empty { text-align:center; padding:70px 20px; color:#aaa; font-size:28px; line-height:1.7; }
+  #settingsBtn { position:fixed; right:22px; bottom:22px; z-index:5;
+    background:#1c1c1e; color:#fff; border:1px solid #444; border-radius:999px;
+    font-size:22px; padding:14px 26px; cursor:pointer; }
+  #panel { display:none; position:fixed; top:0; left:0; right:0; bottom:0; z-index:10;
+    background:rgba(0,0,0,.96); overflow-y:auto; padding:24px; }
+  #panel.open { display:block; }
+  #panel h2 { font-size:34px; margin:0 0 6px; }
+  #panel .hint { color:#999; font-size:18px; margin-bottom:18px; line-height:1.6; }
+  #search { width:100%; font-size:30px; padding:16px; border-radius:14px;
+    border:2px solid #444; background:#111; color:#fff; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:14px;
+    background:#161616; border:1px solid #2c2c2c; border-radius:14px;
+    padding:16px 18px; margin-top:12px; font-size:24px; cursor:pointer; }
+  .row .sub { color:#999; font-size:18px; margin-top:4px; }
+  .row .tag { font-size:16px; padding:4px 10px; border-radius:8px; background:#333; white-space:nowrap; }
+  .row .del { background:#5a1414; color:#ffb4ab; border:1px solid #8a2a2a;
+    border-radius:10px; font-size:20px; padding:10px 18px; cursor:pointer; }
+  #closeBtn, #backBtn { background:#1c1c1e; color:#fff; border:1px solid #444;
+    border-radius:12px; font-size:22px; padding:12px 24px; cursor:pointer; margin-bottom:16px; }
+  #status { color:#ff9f0a; font-size:20px; margin-top:14px; min-height:28px; }
+  @media (max-width:700px){
+    #clock{font-size:44px} .route{font-size:52px;min-width:110px}
+    .dest{font-size:26px} .eta{font-size:42px} .stop{font-size:20px}
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div id="clock">--:--</div>
+    <div>
+      <div id="date"></div>
+      <div id="updated"></div>
+    </div>
+  </header>
+  <div id="list"></div>
+  <div id="empty" style="display:none">
+    未有巴士路線<br>撳右下角「設定」加入你想睇嘅路線同車站
+  </div>
+</div>
+<button id="settingsBtn">⚙ 設定</button>
+
+<div id="panel">
+  <button id="closeBtn">完成</button>
+  <button id="backBtn" style="display:none">← 返回</button>
+  <h2 id="panelTitle">設定顯示路線</h2>
+  <div class="hint" id="panelHint">搜尋路線號碼，揀方向，再揀車站。設定會記住喺呢部 iPad，每部機可以唔同。</div>
+  <input id="search" type="text" placeholder="輸入路線，例如 1A、968、E11" autocomplete="off">
+  <div id="status"></div>
+  <div id="results"></div>
+  <h2 style="margin-top:34px">而家顯示緊</h2>
+  <div id="current"></div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+  var KMB = "https://data.etabus.gov.hk/v1/transport/kmb";
+  var CTB = "https://rt.data.gov.hk/v2/transport/citybus";
+  var KEY = "ipadBusEntries.v1";
+  var entries = load();
+  var routeCache = null;      // combined route list
+  var stopNameCache = {};     // co|stopId -> name
+  var etaCache = {};          // entryKey -> {list:[], at:Date}
+
+  function load(){
+    try { return JSON.parse(localStorage.getItem(KEY)) || []; }
+    catch(e){ return []; }
+  }
+  function save(){
+    try { localStorage.setItem(KEY, JSON.stringify(entries)); } catch(e){}
+  }
+  function entryKey(e){
+    return [e.co,e.route,e.dir,e.serviceType||1,e.stop].join("|");
+  }
+  function esc(s){
+    return String(s==null?"":s).replace(/[&<>"']/g,function(c){
+      return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];
+    });
+  }
+  function getJSON(url, cb){
+    var xhr = new XMLHttpRequest();
+    xhr.open("GET", url, true);
+    xhr.timeout = 15000;
+    xhr.onreadystatechange = function(){
+      if (xhr.readyState !== 4) return;
+      if (xhr.status >= 200 && xhr.status < 300){
+        try { cb(null, JSON.parse(xhr.responseText)); }
+        catch(e){ cb(e); }
+      } else { cb(new Error("HTTP " + xhr.status)); }
+    };
+    xhr.ontimeout = function(){ cb(new Error("timeout")); };
+    xhr.onerror = function(){ cb(new Error("network")); };
+    xhr.send();
+  }
+
+  /* ---------- clock / night / burn-in / wake lock ---------- */
+  function tickClock(){
+    var now = new Date();
+    var h = now.getHours(), m = now.getMinutes();
+    document.getElementById("clock").textContent =
+      (h<10?"0":"")+h + ":" + (m<10?"0":"")+m;
+    var days = ["星期日","星期一","星期二","星期三","星期四","星期五","星期六"];
+    document.getElementById("date").textContent =
+      now.getFullYear()+"年"+(now.getMonth()+1)+"月"+now.getDate()+"日 "+days[now.getDay()];
+    document.body.className = (h >= 23 || h < 6) ? "night" : "";
+  }
+  var shifts = [[0,0],[3,2],[-3,3],[2,-3],[-2,-2]];
+  var shiftIdx = 0;
+  function pixelShift(){
+    shiftIdx = (shiftIdx + 1) % shifts.length;
+    var s = shifts[shiftIdx];
+    document.getElementById("app").style.transform =
+      "translate(" + s[0] + "px," + s[1] + "px)";
+  }
+  var wakeLock = null;
+  function requestWakeLock(){
+    if (!navigator.wakeLock || !navigator.wakeLock.request) return;
+    navigator.wakeLock.request("screen").then(function(lock){
+      wakeLock = lock;
+    }).catch(function(){});
+  }
+  document.addEventListener("visibilitychange", function(){
+    if (!document.hidden) requestWakeLock();
+  });
+
+  /* ---------- ETA display ---------- */
+  function etaUrl(e){
+    if (e.co === "CTB") return CTB + "/eta/CTB/" + e.stop + "/" + encodeURIComponent(e.route);
+    return KMB + "/eta/" + e.stop + "/" + encodeURIComponent(e.route) + "/" + (e.serviceType||1);
+  }
+  function refreshEtas(){
+    entries.forEach(function(e){
+      getJSON(etaUrl(e), function(err, json){
+        if (!err && json && json.data){
+          var list = json.data.filter(function(d){
+            return d.eta && (e.co !== "CTB" || d.dir === e.dir);
+          });
+          list.sort(function(a,b){ return new Date(a.eta) - new Date(b.eta); });
+          etaCache[entryKey(e)] = { list:list.slice(0,3), at:new Date() };
+        }
+        render();
+      });
+    });
+    if (!entries.length) render();
+  }
+  function minutesText(iso){
+    var diff = Math.round((new Date(iso) - new Date()) / 60000);
+    if (diff <= 0) return { html:'即將到站', soon:true };
+    return { html: diff + ' <small>分鐘</small>', soon: diff <= 3 };
+  }
+  function render(){
+    var list = document.getElementById("list");
+    document.getElementById("empty").style.display = entries.length ? "none" : "block";
+    var html = "";
+    entries.forEach(function(e){
+      var c = etaCache[entryKey(e)];
+      var etas = "";
+      if (!c) etas = '<div class="eta none">載入中…</div>';
+      else if (!c.list.length) etas = '<div class="eta none">暫時冇班次資料</div>';
+      else c.list.forEach(function(d){
+        var t = minutesText(d.eta);
+        etas += '<div class="eta' + (t.soon?" soon":"") + '">' + t.html +
+          (d.rmk_tc ? ' <span class="rmk">' + esc(d.rmk_tc) + '</span>' : '') + '</div>';
+      });
+      html += '<div class="card"><div class="card-top">' +
+        '<div class="route' + (e.co==="CTB"?" ctb":"") + '">' + esc(e.route) + '</div>' +
+        '<div><div class="dest">往 ' + esc(e.dest) + '</div>' +
+        '<div class="stop">' + esc(e.co==="CTB"?"城巴":"九巴／龍運") + ' · ' + esc(e.stopName) + '</div></div>' +
+        '</div><div class="etas">' + etas + '</div></div>';
+    });
+    list.innerHTML = html;
+    var now = new Date();
+    document.getElementById("updated").textContent =
+      "更新 " + now.getHours() + ":" + (now.getMinutes()<10?"0":"") + now.getMinutes() +
+      ":" + (now.getSeconds()<10?"0":"") + now.getSeconds();
+  }
+
+  /* ---------- settings: search route -> pick stop ---------- */
+  var panel = document.getElementById("panel");
+  var results = document.getElementById("results");
+  var statusEl = document.getElementById("status");
+  var searchEl = document.getElementById("search");
+  var backBtn = document.getElementById("backBtn");
+
+  function setStatus(t){ statusEl.textContent = t || ""; }
+
+  function loadRoutes(cb){
+    if (routeCache) return cb(null, routeCache);
+    setStatus("載入路線資料中…");
+    var out = [], pending = 2, failed = 0;
+    function done(){
+      if (--pending) return;
+      if (!out.length) return cb(new Error("load failed"));
+      routeCache = out; setStatus(""); cb(null, out);
+    }
+    getJSON(KMB + "/route/", function(err, json){
+      if (err || !json.data) failed++;
+      else json.data.forEach(function(r){
+        out.push({ co:"KMB", route:r.route, dir:r.bound,
+          serviceType:parseInt(r.service_type,10)||1,
+          orig:r.orig_tc, dest:r.dest_tc });
+      });
+      done();
+    });
+    getJSON(CTB + "/route/CTB", function(err, json){
+      if (err || !json.data) failed++;
+      else json.data.forEach(function(r){
+        out.push({ co:"CTB", route:r.route, dir:"O", serviceType:1,
+          orig:r.orig_tc, dest:r.dest_tc });
+        out.push({ co:"CTB", route:r.route, dir:"I", serviceType:1,
+          orig:r.dest_tc, dest:r.orig_tc });
+      });
+      done();
+    });
+  }
+
+  function showSearch(){
+    backBtn.style.display = "none";
+    searchEl.style.display = "block";
+    document.getElementById("panelTitle").textContent = "設定顯示路線";
+    renderCurrent();
+    doSearch();
+  }
+  function doSearch(){
+    var q = searchEl.value.replace(/\s+/g,"").toUpperCase();
+    if (!q){ results.innerHTML = ""; return; }
+    loadRoutes(function(err, routes){
+      if (err){ setStatus("載入唔到路線資料，檢查網絡後再試。"); return; }
+      var hits = routes.filter(function(r){
+        return r.route.toUpperCase().indexOf(q) === 0;
+      }).slice(0, 40);
+      if (!hits.length){
+        results.innerHTML = '<div class="row"><div>搵唔到路線「' + esc(q) + '」</div></div>';
+        return;
+      }
+      results.innerHTML = "";
+      hits.forEach(function(r){
+        var div = document.createElement("div");
+        div.className = "row";
+        div.innerHTML = "<div><strong>" + esc(r.route) + "</strong>　" +
+          esc(r.orig) + " → " + esc(r.dest) +
+          (r.serviceType > 1 ? '<div class="sub">特別班次</div>' : "") +
+          '</div><span class="tag">' + (r.co==="CTB"?"城巴":"九巴") + "</span>";
+        div.onclick = function(){ pickStop(r); };
+        results.appendChild(div);
+      });
+    });
+  }
+
+  function stopName(co, stopId, cb){
+    var k = co + "|" + stopId;
+    if (stopNameCache[k]) return cb(stopNameCache[k]);
+    var url = co === "CTB" ? CTB + "/stop/" + stopId : KMB + "/stop/" + stopId;
+    getJSON(url, function(err, json){
+      var name = (!err && json && json.data && json.data.name_tc) || stopId;
+      stopNameCache[k] = name; cb(name);
+    });
+  }
+
+  function pickStop(r){
+    backBtn.style.display = "inline-block";
+    searchEl.style.display = "none";
+    document.getElementById("panelTitle").textContent =
+      r.route + " 往 " + r.dest + " — 揀車站";
+    results.innerHTML = "";
+    setStatus("載入車站中…");
+    var dirWord = r.dir === "I" ? "inbound" : "outbound";
+    var url = r.co === "CTB"
+      ? CTB + "/route-stop/CTB/" + encodeURIComponent(r.route) + "/" + dirWord
+      : KMB + "/route-stop/" + encodeURIComponent(r.route) + "/" + dirWord + "/" + r.serviceType;
+    getJSON(url, function(err, json){
+      if (err || !json.data || !json.data.length){
+        setStatus("載入唔到車站，請返回再試。"); return;
+      }
+      setStatus("");
+      json.data.forEach(function(s){
+        var div = document.createElement("div");
+        div.className = "row";
+        div.innerHTML = "<div>" + esc(s.seq) + ". 載入中…</div>";
+        results.appendChild(div);
+        stopName(r.co, s.stop, function(name){
+          div.innerHTML = "<div>" + esc(s.seq) + ". " + esc(name) + "</div>";
+          div.onclick = function(){
+            var entry = { co:r.co, route:r.route, dir:r.dir,
+              serviceType:r.serviceType, stop:s.stop, stopName:name, dest:r.dest };
+            var exists = entries.some(function(e){ return entryKey(e) === entryKey(entry); });
+            if (!exists){ entries.push(entry); save(); }
+            showSearch(); refreshEtas();
+          };
+        });
+      });
+    });
+  }
+
+  function renderCurrent(){
+    var cur = document.getElementById("current");
+    if (!entries.length){
+      cur.innerHTML = '<div class="row"><div>未有路線</div></div>'; return;
+    }
+    cur.innerHTML = "";
+    entries.forEach(function(e, i){
+      var div = document.createElement("div");
+      div.className = "row"; div.style.cursor = "default";
+      div.innerHTML = "<div><strong>" + esc(e.route) + "</strong> 往 " + esc(e.dest) +
+        '<div class="sub">' + esc(e.co==="CTB"?"城巴":"九巴") + " · " + esc(e.stopName) + "</div></div>";
+      var btn = document.createElement("button");
+      btn.className = "del"; btn.textContent = "刪除";
+      btn.onclick = function(){
+        entries.splice(i, 1); save(); renderCurrent(); render();
+      };
+      div.appendChild(btn);
+      cur.appendChild(div);
+    });
+  }
+
+  document.getElementById("settingsBtn").onclick = function(){
+    panel.className = "open"; showSearch();
+  };
+  document.getElementById("closeBtn").onclick = function(){
+    panel.className = ""; refreshEtas();
+  };
+  backBtn.onclick = showSearch;
+  var searchTimer = null;
+  searchEl.oninput = function(){
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(doSearch, 250);
+  };
+
+  /* ---------- start ---------- */
+  tickClock(); render(); refreshEtas(); requestWakeLock();
+  setInterval(tickClock, 1000);
+  setInterval(refreshEtas, 30000);
+  setInterval(render, 30000);
+  setInterval(pixelShift, 5 * 60 * 1000);
+})();
+</script>
+</body>
+</html>
