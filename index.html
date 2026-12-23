@@ -14,10 +14,18 @@
   body { min-height:100vh; overflow-x:hidden; }
   #app { padding:18px 22px 90px; transition:transform 2s ease, opacity 2s ease; }
   body.night #app { opacity:.5; }
-  header { display:flex; justify-content:space-between; align-items:baseline;
-    border-bottom:2px solid #333; padding-bottom:10px; margin-bottom:14px; }
-  #clock { font-size:64px; font-weight:700; letter-spacing:2px; line-height:1; }
-  #date { font-size:24px; color:#aaa; text-align:right; }
+  header { display:flex; justify-content:space-between; align-items:flex-end;
+    flex-wrap:wrap; gap:10px 20px;
+    border-bottom:2px solid #333; padding-bottom:14px; margin-bottom:14px; }
+  #clock { font-size:120px; font-weight:700; letter-spacing:2px; line-height:0.95;
+    font-variant-numeric:tabular-nums; }
+  .header-right { text-align:right; }
+  #weather { display:flex; justify-content:flex-end; align-items:baseline;
+    gap:10px; line-height:1.1; }
+  .weather-loc { font-size:24px; color:#ccc; font-weight:500; }
+  #temp { font-size:44px; font-weight:700; color:#64d2ff;
+    font-variant-numeric:tabular-nums; }
+  #date { font-size:24px; color:#aaa; text-align:right; margin-top:6px; }
   #updated { font-size:16px; color:#777; text-align:right; margin-top:4px; }
   .card { background:#111; border:1px solid #2a2a2a; border-radius:18px;
     padding:18px 22px; margin-bottom:16px; }
@@ -54,7 +62,8 @@
     border-radius:12px; font-size:22px; padding:12px 24px; cursor:pointer; margin-bottom:16px; }
   #status { color:#ff9f0a; font-size:20px; margin-top:14px; min-height:28px; }
   @media (max-width:700px){
-    #clock{font-size:44px} .route{font-size:52px;min-width:110px}
+    #clock{font-size:76px} .weather-loc{font-size:18px} #temp{font-size:32px}
+    #date{font-size:18px} .route{font-size:52px;min-width:110px}
     .dest{font-size:26px} .eta{font-size:42px} .stop{font-size:20px}
   }
 </style>
@@ -63,7 +72,11 @@
 <div id="app">
   <header>
     <div id="clock">--:--</div>
-    <div>
+    <div class="header-right">
+      <div id="weather" title="香港天文台即時氣溫">
+        <span class="weather-loc">鑽石山</span>
+        <span id="temp">--°C</span>
+      </div>
       <div id="date"></div>
       <div id="updated"></div>
     </div>
@@ -92,6 +105,8 @@
   "use strict";
   var KMB = "https://data.etabus.gov.hk/v1/transport/kmb";
   var CTB = "https://rt.data.gov.hk/v2/transport/citybus";
+  var HKO = "https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=rhrread&lang=tc";
+  var TEMP_PLACES = ["鑽石山", "黃大仙", "九龍城", "觀塘", "香港天文台"];
   var KEY = "ipadBusEntries.v1";
   var entries = load();
   var routeCache = null;      // combined route list
@@ -158,6 +173,36 @@
   document.addEventListener("visibilitychange", function(){
     if (!document.hidden) requestWakeLock();
   });
+
+  /* ---------- weather (Diamond Hill via HKO) ---------- */
+  var hasTemp = false;
+  var weatherRetryTimer = null;
+  function refreshWeather(){
+    getJSON(HKO, function(err, json){
+      var list = !err && json && json.temperature && json.temperature.data;
+      if (list && list.length){
+        var found = null;
+        for (var i = 0; i < TEMP_PLACES.length && !found; i++){
+          for (var j = 0; j < list.length; j++){
+            if (list[j].place === TEMP_PLACES[i] && typeof list[j].value === "number"){
+              found = list[j];
+              break;
+            }
+          }
+        }
+        if (found){
+          hasTemp = true;
+          document.getElementById("temp").textContent = found.value + "°C";
+          document.getElementById("weather").title = "香港天文台（" + found.place + "站）";
+          return;
+        }
+      }
+      if (!hasTemp){
+        clearTimeout(weatherRetryTimer);
+        weatherRetryTimer = setTimeout(refreshWeather, 60000);
+      }
+    });
+  }
 
   /* ---------- ETA display ---------- */
   function etaUrl(e){
@@ -363,10 +408,11 @@
   };
 
   /* ---------- start ---------- */
-  tickClock(); render(); refreshEtas(); requestWakeLock();
+  tickClock(); render(); refreshEtas(); refreshWeather(); requestWakeLock();
   setInterval(tickClock, 1000);
   setInterval(refreshEtas, 30000);
   setInterval(render, 30000);
+  setInterval(refreshWeather, 10 * 60 * 1000);
   setInterval(pixelShift, 5 * 60 * 1000);
 })();
 </script>
